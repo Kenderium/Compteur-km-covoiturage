@@ -98,6 +98,23 @@
       },
       "total_my_km": {
         "name": "My km (all cars)"
+      },
+      "people_on_board": {
+        "name": "People on board"
+      },
+      "current_trip_km": {
+        "name": "Current trip distance"
+      },
+      "last_lora": {
+        "name": "Last LoRaWAN contact"
+      },
+      "lora_rssi": {
+        "name": "LoRaWAN signal"
+      }
+    },
+    "binary_sensor": {
+      "moving": {
+        "name": "Moving"
       }
     },
     "device_tracker": {

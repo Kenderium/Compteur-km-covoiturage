@@ -45,6 +45,42 @@ class FakeUART:
         return data
 
 
+class FakeRak:
+    """Modem RAK3172 simulé : répond aux commandes AT comme le firmware RUI3."""
+    instance = None
+
+    def __init__(self, *a, **k):
+        self.out = b""
+        self.commands = []
+        self.sent = []
+        FakeRak.instance = self
+
+    def any(self):
+        return len(self.out)
+
+    def read(self):
+        data, self.out = self.out, b""
+        return data
+
+    def write(self, data):
+        cmd = data.decode().strip()
+        self.commands.append(cmd)
+        if cmd == "AT+DEVEUI=?":
+            self.out += b"AT+DEVEUI=AC1F09FFFE000001\r\nOK\r\n"
+        elif cmd.startswith("AT+JOIN"):
+            self.out += b"OK\r\n+EVT:JOINED\r\n"
+        elif cmd.startswith("AT+SEND="):
+            port, payload = cmd[8:].split(":")
+            self.sent.append((int(port), bytes.fromhex(payload)))
+            self.out += b"OK\r\n+EVT:TX_DONE\r\n"
+        else:
+            self.out += b"OK\r\n"
+
+
+def fake_uart(uart_id, *a, **k):
+    return FakeRak() if uart_id == 0 else FakeUART()
+
+
 class FakeOled:
     def __init__(self, *a):
         self.lines = []
@@ -135,7 +171,12 @@ def gps_sentences(lat, lon, second):
 
 
 @pytest.fixture
-def firmware(tmp_path, monkeypatch):
+def lora_enabled():
+    return False
+
+
+@pytest.fixture
+def firmware(tmp_path, monkeypatch, lora_enabled):
     monkeypatch.chdir(tmp_path)
     clock_ms = [0]
     monkeypatch.setattr(time, "ticks_ms", lambda: clock_ms[0], raising=False)
@@ -150,7 +191,7 @@ def firmware(tmp_path, monkeypatch):
 
     machine = types.ModuleType("machine")
     machine.Pin = FakePin
-    machine.UART = FakeUART
+    machine.UART = fake_uart
     machine.I2C = lambda *a, **k: None
     machine.ADC = lambda n: types.SimpleNamespace(read_u16=lambda: 14000)
     ssd = types.ModuleType("ssd1306")
@@ -168,6 +209,7 @@ def firmware(tmp_path, monkeypatch):
     config = types.ModuleType("config")
     exec(open(__file__.replace("tests/test_app_simulation.py", "config_example.py")).read(), config.__dict__)
     config.BLE_PIN = "123456"
+    config.LORA_ENABLED = lora_enabled
     for name, mod in [("machine", machine), ("ssd1306", ssd), ("mfrc522", mfrc), ("bluetooth", bt),
                       ("micropython", mp), ("network", network), ("requests", requests), ("config", config)]:
         monkeypatch.setitem(sys.modules, name, mod)
@@ -322,3 +364,64 @@ def test_km_sans_badge_apres_coupure_du_contact(firmware, tmp_path):
     assert [e["type"] for e in events] == ["drive"]
     assert events[0]["km"] == pytest.approx(1.0, abs=0.1)
     assert not (tmp_path / "drive_state.json").exists()
+
+
+# --- LoRaWAN -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("lora_enabled", [True])
+def test_lora_position_en_route_et_fin_de_trajet(firmware, tmp_path):
+    from carpox_core import lora as frames
+
+    app, _ = firmware
+    rak = FakeRak.instance
+    app.badges.replace_all({"54835169": "Loic", "707308629": "Julien"})
+    run_for(app, 1000)
+    assert app.lora.modem.state == "joined"
+    assert app.lora.modem.dev_eui == "AC1F09FFFE000001"
+    assert "AT+DR=3" in rak.commands and "AT+BAND=4" in rak.commands
+
+    press(app, "ok")
+    present_badge(app, 54835169)
+    present_badge(app, 707308629)
+    press(app, "ok")
+    assert app.state == "trip"
+    # 12 km en 10 minutes : une position toutes les 5 minutes.
+    lat, t = drive_north(app, 12)
+    positions = [frames.decode_position(p) for port, p in rak.sent if port == frames.PORT_POSITION]
+    assert len(positions) == 2
+    assert positions[-1]["in_trip"] and positions[-1]["people"] == 2
+    assert positions[-1]["trip_km"] == pytest.approx(6.0, abs=0.3)
+
+    press(app, "ok")
+    press(app, "ok")  # trajet terminé
+    run_for(app, 1000)
+    trip = [p for port, p in rak.sent if port == frames.PORT_TRIP]
+    assert len(trip) == 1
+    d = frames.decode_trip(trip[0], ["54835169", "707308629"])
+    assert d["complete"] and d["driver"] == "54835169" and d["passengers"] == ["707308629"]
+    assert d["km"] == pytest.approx(12.0, abs=0.2)
+    assert d["minutes"] == 10  # d'après l'horloge du boîtier (heure réelle inconnue)
+    last = frames.decode_position(rak.sent[-1][1])
+    assert last["stopped"] and not last["in_trip"]
+    assert last["lat"] == pytest.approx(lat, abs=1e-4)
+    assert last["total_km"] == pytest.approx(12.0, abs=0.2)
+
+    # Garée : plus rien n'est envoyé.
+    count = len(rak.sent)
+    run_for(app, 600000)
+    assert len(rak.sent) == count
+    assert json.loads((tmp_path / "odometer.json").read_text())["total_m"] == pytest.approx(12000, abs=200)
+
+
+@pytest.mark.parametrize("lora_enabled", [True])
+def test_lora_arret_sans_badge(firmware):
+    from carpox_core import lora as frames
+
+    app, _ = firmware
+    rak = FakeRak.instance
+    drive_north(app, 1)
+    run_for(app, 65000)
+    positions = [frames.decode_position(p) for port, p in rak.sent if port == frames.PORT_POSITION]
+    assert [p["stopped"] for p in positions] == [False, True]
+    assert positions[-1]["total_km"] == pytest.approx(1.0, abs=0.1)

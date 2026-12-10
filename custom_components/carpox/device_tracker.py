@@ -1,7 +1,9 @@
-"""Dernière position connue de chaque voiture (fin du dernier parcours GPS).
+"""Dernière position connue de chaque voiture.
 
-Pas de suivi en direct : le boîtier n'envoie ses trajets qu'en arrivant sur
-un WiFi connu. La position est celle de la fin du dernier trajet reçu.
+Sans LoRaWAN, c'est la fin du dernier trajet reçu (le boîtier n'envoie ses
+trajets qu'en arrivant sur un WiFi connu). Avec un modem LoRaWAN, c'est la
+dernière position envoyée à distance (toutes les 5 minutes en roulant, puis à
+l'arrêt), visible par le propriétaire de la voiture seulement.
 """
 
 from __future__ import annotations
@@ -61,4 +63,4 @@ class CarpoxTracker(CarpoxCarEntity, TrackerEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
         pos = self._position
-        return None if pos is None else {"releve_le": _time(pos["at"])}
+        return None if pos is None else {"releve_le": _time(pos["at"]), "source": pos.get("source")}

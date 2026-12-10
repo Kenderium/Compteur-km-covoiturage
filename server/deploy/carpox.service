@@ -9,6 +9,8 @@ WorkingDirectory=/opt/carpox
 Environment=PYTHONPATH=/opt/carpox/core:/opt/carpox/server
 Environment=CARPOX_DB=/var/lib/carpox/carpox.sqlite3
 # Environment=CARPOX_INVITE_CODE=choisissez-un-code
+# Réception LoRaWAN (webhook The Things Network), voir firmware/README.md :
+# Environment=CARPOX_LORAWAN_SECRET=une-longue-chaine-aleatoire
 ExecStart=/opt/carpox/.venv/bin/uvicorn carpox_server.main:app --host 127.0.0.1 --port 8000 --proxy-headers
 Restart=on-failure
 NoNewPrivileges=true

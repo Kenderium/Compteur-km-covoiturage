@@ -282,6 +282,7 @@ function fuelCard(f, device) {
 async function tabBalances(device) {
   const s = await api("GET", `/api/devices/${device.id}/summary`);
   return [
+    s.live && liveCard(s.live),
     el("div", { class: "card" },
       el("h2", {}, "Qui doit combien"),
       s.settlements.length === 0 ? el("p", { class: "muted" }, "Tout le monde est quitte.") :
@@ -303,6 +304,18 @@ async function tabBalances(device) {
       el("h2", {}, "Km parcourus"),
       s.km_by_person.map((p) => el("div", { class: "row" }, el("span", {}, p.name), el("span", {}, p.km + " km")))),
   ];
+}
+
+function liveCard(live) {
+  const status = live.stopped ? "Garée" : live.in_trip ? `En route, ${live.people} à bord` : "En route (sans badge)";
+  return el("div", { class: "card" },
+    el("h2", {}, "En direct (LoRaWAN)"),
+    el("div", { class: "row" }, el("span", {}, status), el("span", { class: "muted" }, dateTime(live.at))),
+    live.in_trip && !live.stopped && el("div", { class: "row" }, el("span", {}, "Trajet en cours"), el("span", {}, live.trip_km.toFixed(1) + " km")),
+    live.lat !== null && el("div", { class: "row" }, el("span", {}, "Position"),
+      el("a", { href: `https://www.openstreetmap.org/?mlat=${live.lat}&mlon=${live.lon}#map=16/${live.lat}/${live.lon}`,
+        target: "_blank", rel: "noopener" }, "voir sur la carte ›")),
+    el("p", { class: "muted" }, "Le boîtier se coupe avec le contact : quand la voiture est garée, c'est la dernière position envoyée."));
 }
 
 function personSelect(name, people, selected) {
@@ -390,7 +403,8 @@ async function tabTrips(device, tripId) {
   const trips = await api("GET", `/api/devices/${device.id}/trips?limit=100`);
   if (trips.length === 0) return el("p", { class: "muted" }, "Aucun trajet pour l'instant. Ils arrivent quand le boîtier se synchronise.");
   return el("div", { class: "card" }, trips.map((t) => el("a", { class: "row", href: `#car/${device.id}/trajets/${t.id}` },
-    el("span", {}, el("strong", {}, `${t.km.toFixed(1)} km`), " · ", t.type === "drive" ? "sans badge" : t.people.join(", "), el("br"),
+    el("span", {}, el("strong", {}, `${t.km.toFixed(1)} km`), " · ", t.type === "drive" ? "sans badge" : t.people.join(", "),
+      t.provisional && el("span", { class: "muted" }, " · provisoire"), el("br"),
       el("span", { class: "muted" }, dateTime(t.start || t.end || t.received_at))),
     el("span", { class: "muted" }, t.track_points && t.track_visible ? "parcours ›" : ""))));
 }
@@ -404,6 +418,7 @@ async function tripDetail(device, tripId) {
     el("div", { class: "row" }, el("span", {}, "Départ"), el("span", {}, dateTime(t.start))),
     el("div", { class: "row" }, el("span", {}, "Arrivée"), el("span", {}, dateTime(t.end))),
     t.type === "trip" && el("div", { class: "row" }, el("span", {}, "À bord"), el("span", {}, t.people.join(", "))),
+    t.provisional && el("p", { class: "muted" }, "Reçu à distance (LoRaWAN) : résumé provisoire, remplacé par le trajet complet à la prochaine synchro WiFi."),
     t.track.length ? map : el("p", { class: "muted" }, !t.track_visible
       ? "Le parcours n'est visible que par le propriétaire de la voiture et les personnes à bord."
       : "Pas de parcours GPS pour ce trajet."));
@@ -424,6 +439,7 @@ function tabSettings(device) {
     await api("PATCH", `/api/devices/${device.id}`, {
       name: d.name, tank_l: number(d.tank_l), consumption_l_100km: number(d.consumption_l_100km),
       odometer_start_km: number(d.odometer_start_km),
+      lora_dev_eui: (d.lora_dev_eui || "").replace(/[\s:-]/g, "") || null,
     });
     toast("Réglages enregistrés");
     route();
@@ -437,6 +453,10 @@ function tabSettings(device) {
       "Sert tant que les pleins n'indiquent pas les litres. Ensuite, la consommation mesurée prend le relais."),
     field("odometer_start_km", "Compteur de la voiture à l'installation du boîtier (km)", s.odometer_start_km,
       "Facultatif : permet d'estimer le kilométrage total de la voiture."),
+    el("label", { for: "lora_dev_eui" }, "DevEUI LoRaWAN du boîtier"),
+    el("input", { id: "lora_dev_eui", name: "lora_dev_eui", maxlength: 23, placeholder: "AC1F09FFFE000001",
+      value: s.lora_dev_eui ?? "", disabled: !device.is_owner, autocomplete: "off" }),
+    el("p", { class: "muted" }, "Facultatif, si le boîtier a un modem LoRaWAN : 16 caractères, affichés sur l'écran « Etat » du boîtier et dans la console The Things Network."),
     device.is_owner && el("button", { type: "submit" }, "Enregistrer"));
 }
 

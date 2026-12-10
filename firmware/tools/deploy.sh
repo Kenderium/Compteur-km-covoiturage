@@ -16,7 +16,7 @@ mpremote mkdir :carpox_core 2>/dev/null || true
 mpremote cp lib/*.py :lib/
 mpremote cp carpox/*.py :carpox/
 # La logique partagée vit dans core/ ; on la copie telle quelle.
-mpremote cp ../core/carpox_core/__init__.py ../core/carpox_core/geo.py :carpox_core/
+mpremote cp ../core/carpox_core/__init__.py ../core/carpox_core/geo.py ../core/carpox_core/lora.py :carpox_core/
 mpremote cp config.py main.py :
 mpremote reset
 echo "Firmware installé."

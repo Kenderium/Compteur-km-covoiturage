@@ -1,4 +1,9 @@
-"""Capteurs CarpoX : km, carburant estimé, soldes, dernière synchro."""
+"""Capteurs CarpoX : km, carburant estimé, soldes, dernière synchro.
+
+Les voitures dont le boîtier a un modem LoRaWAN ont en plus des capteurs « en
+direct » (personnes à bord, dernier contact, signal), créés dès que le
+serveur a reçu une première trame LoRaWAN.
+"""
 
 from __future__ import annotations
 
@@ -13,7 +18,13 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.const import PERCENTAGE, UnitOfLength, UnitOfVolume
+from homeassistant.const import (
+    PERCENTAGE,
+    SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+    EntityCategory,
+    UnitOfLength,
+    UnitOfVolume,
+)
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
@@ -110,6 +121,26 @@ CAR_SENSORS: tuple[CarSensorDescription, ...] = (
         state_class=SensorStateClass.TOTAL_INCREASING, icon="mdi:map-marker-path"),
 )
 
+def _live(c: dict[str, Any]) -> dict[str, Any]:
+    return c.get("live") or {}
+
+
+LORA_SENSORS: tuple[CarSensorDescription, ...] = (
+    CarSensorDescription(
+        key="people_on_board", translation_key="people_on_board", value_fn=lambda c: _live(c).get("people"),
+        state_class=SensorStateClass.MEASUREMENT, icon="mdi:account-group"),
+    _km("current_trip_km", lambda c: _live(c).get("trip_km") if _live(c).get("in_trip") else 0,
+        icon="mdi:map-marker-distance"),
+    CarSensorDescription(
+        key="last_lora", translation_key="last_lora", value_fn=lambda c: _time(_live(c).get("at")),
+        device_class=SensorDeviceClass.TIMESTAMP, icon="mdi:radio-tower",
+        attrs_fn=lambda c: {"snr_db": _live(c).get("snr"), "km_boitier": _live(c).get("box_km")}),
+    CarSensorDescription(
+        key="lora_rssi", translation_key="lora_rssi", value_fn=lambda c: _live(c).get("rssi"),
+        device_class=SensorDeviceClass.SIGNAL_STRENGTH, native_unit_of_measurement=SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+        state_class=SensorStateClass.MEASUREMENT, entity_category=EntityCategory.DIAGNOSTIC),
+)
+
 ACCOUNT_SENSORS: tuple[AccountSensorDescription, ...] = (
     AccountSensorDescription(
         key="balance", translation_key="balance", value_fn=lambda d: _euros(d["totals"]["balance_cents"]),
@@ -137,13 +168,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: CarpoxConfigEntry,
     coordinator = entry.runtime_data
     async_add_entities(CarpoxAccountSensor(coordinator, d) for d in ACCOUNT_SENSORS)
     known: set[str] = set()
+    known_lora: set[str] = set()
 
     @callback
     def add_new_cars() -> None:
-        """Une voiture ajoutée au compte plus tard apparaît sans recharger."""
+        """Une voiture ajoutée au compte plus tard apparaît sans recharger ; de même
+        pour les capteurs LoRaWAN dès la première trame reçue."""
         new = [c["id"] for c in coordinator.data["cars"] if c["id"] not in known]
         known.update(new)
-        async_add_entities(CarpoxCarSensor(coordinator, car_id, d) for car_id in new for d in CAR_SENSORS)
+        new_lora = [c["id"] for c in coordinator.data["cars"] if c.get("live") and c["id"] not in known_lora]
+        known_lora.update(new_lora)
+        async_add_entities(
+            [CarpoxCarSensor(coordinator, car_id, d) for car_id in new for d in CAR_SENSORS]
+            + [CarpoxCarSensor(coordinator, car_id, d) for car_id in new_lora for d in LORA_SENSORS])
 
     add_new_cars()
     entry.async_on_unload(coordinator.async_add_listener(add_new_cars))
