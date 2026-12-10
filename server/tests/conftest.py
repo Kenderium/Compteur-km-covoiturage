@@ -3,10 +3,13 @@ from fastapi.testclient import TestClient
 
 from carpox_server.app import create_app
 
+LORAWAN_SECRET = "secret-du-webhook-ttn"
+
 
 @pytest.fixture
 def client(tmp_path):
-    app = create_app(str(tmp_path / "test.sqlite3"), app_dir=str(tmp_path / "no-app"), invite_code="")
+    app = create_app(str(tmp_path / "test.sqlite3"), app_dir=str(tmp_path / "no-app"), invite_code="",
+                     lorawan_secret=LORAWAN_SECRET)
     return TestClient(app)
 
 

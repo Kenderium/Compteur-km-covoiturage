@@ -36,8 +36,9 @@ Le jeton n'expire pas. Révoquez-le dans l'app quand il ne sert plus :
 Home Assistant vous demandera alors un nouveau jeton. Changer de mot de passe
 ne révoque pas les jetons.
 
-La fréquence de mise à jour (10 minutes par défaut, de 5 à 60) se règle dans
-les options de l'intégration.
+La fréquence de mise à jour (10 minutes par défaut, de 1 à 60) se règle dans
+les options de l'intégration. Avec un boîtier LoRaWAN, 1 à 2 minutes donnent
+une position presque en direct.
 
 ## Ce que vous obtenez
 
@@ -58,6 +59,21 @@ Un appareil par voiture, avec :
 | Remboursements à faire | nombre de virements proposés ; attributs `virements` (« Julien → Loïc : 12.50 € ») et `soldes` de tout le monde |
 | Dernière synchro | quand le boîtier a envoyé ses trajets pour la dernière fois |
 | Dernier trajet | km du dernier trajet (attributs : départ, arrivée, à bord) |
+
+Si le boîtier a un modem LoRaWAN (voir `firmware/README.md`), ces entités
+apparaissent dès la première trame reçue :
+
+| Entité | Contenu |
+|---|---|
+| En route | la voiture roule (capteur binaire) ; attributs : trajet badgé, personnes à bord |
+| Personnes à bord | conducteur compris, pendant un trajet badgé |
+| Km du trajet en cours | km depuis le départ du trajet badgé |
+| Dernier contact LoRaWAN | heure de la dernière trame reçue |
+| Signal LoRaWAN | RSSI de la meilleure passerelle (diagnostic) |
+
+La position (`device_tracker`) devient alors celle envoyée par LoRaWAN, plus
+récente que la fin du dernier trajet. Elle n'est donnée qu'au propriétaire de
+la voiture.
 | Trajets | nombre de trajets |
 | Dernière position | `device_tracker` : fin du dernier parcours GPS reçu que vous pouvez voir (le propriétaire voit tout, les autres membres seulement les trajets où ils étaient à bord) |
 

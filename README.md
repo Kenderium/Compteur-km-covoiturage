@@ -10,9 +10,11 @@ de qui a payé chaque plein.
 ```
  Boîtier (Pico W)                     Serveur Linux                App web (téléphone / PC)
  GPS + badges RFID  ── WiFi connu ──▶  API + base SQLite  ◀── HTTPS ──  comptes, pleins, soldes
-        ▲                                                                    │
-        └──────────────────────── Bluetooth (BLE) ───────────────────────────┘
-               synchro via le téléphone, association des badges
+        │  ▲                                  ▲                                  │
+        │  └──────────────── Bluetooth (BLE) ─┼──────────────────────────────────┘
+        │        synchro via le téléphone     │
+        └── LoRaWAN (facultatif) ── The Things Network ── webhook
+              position et fin de trajet, sans WiFi
 ```
 
 1. **Dans la voiture** : on badge le conducteur puis les passagers, et le
@@ -26,7 +28,11 @@ de qui a payé chaque plein.
 4. **Soldes** : l'app affiche qui doit combien à qui, avec le minimum de
    virements. On y note aussi les remboursements, péages et parkings.
 5. **Historique** : chaque trajet garde son parcours GPS, visible sur une carte.
-6. **Home Assistant** (facultatif) : chacun peut afficher ses soldes, les km et
+6. **À distance** (facultatif) : avec un modem LoRaWAN, le boîtier envoie sa
+   position et la fin de chaque trajet par le réseau communautaire The Things
+   Network, sans attendre le WiFi. Voir la section LoRaWAN de
+   [`firmware/README.md`](firmware/README.md).
+7. **Home Assistant** (facultatif) : chacun peut afficher ses soldes, les km et
    le carburant estimé dans Home Assistant. Voir
    [`home-assistant/README.md`](home-assistant/README.md).
 

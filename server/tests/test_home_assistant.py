@@ -79,13 +79,15 @@ def test_reglages_reserves_au_proprietaire(client, loic, julien):
                                                 "odometer_start_km": 123456})
     assert r.status_code == 200, r.text
     assert r.json()["name"] == "Golf bleue"
-    assert r.json()["settings"] == {"tank_l": 50, "consumption_l_100km": 6.2, "odometer_start_km": 123456}
+    assert r.json()["settings"] == {"tank_l": 50, "consumption_l_100km": 6.2, "odometer_start_km": 123456,
+                                    "lora_dev_eui": None}
     assert client.patch(dev, headers=julien, json={"tank_l": 10}).status_code == 403
     assert client.patch(dev, headers=loic, json={"tank_l": -1}).status_code == 422
     assert client.patch(dev, headers=loic, json={"name": None}).status_code == 400
     # null efface un réglage, un champ absent ne change rien.
     r = client.patch(dev, headers=loic, json={"odometer_start_km": None})
-    assert r.json()["settings"] == {"tank_l": 50, "consumption_l_100km": 6.2, "odometer_start_km": None}
+    assert r.json()["settings"] == {"tank_l": 50, "consumption_l_100km": 6.2, "odometer_start_km": None,
+                                    "lora_dev_eui": None}
 
 
 def test_km_sans_badge_et_estimation_du_plein(client, loic, julien):
@@ -149,7 +151,8 @@ def test_vue_d_ensemble(client, loic, julien):
     assert golf["me"]["owed"] == []
     assert golf["trips_count"] == 1
     assert golf["last_trip"]["people"] == ["Loïc", "Julien"]
-    assert golf["last_position"] == {"lat": track(10)[-1][0], "lon": 4.6118, "at": 1_800_000_000}
+    assert golf["last_position"] == {"lat": track(10)[-1][0], "lon": 4.6118, "at": 1_800_000_000,
+                                     "source": "track"}
     assert golf["fuel"]["remaining_l"] is None  # réservoir non réglé
     assert ov["totals"] == {"balance_cents": -500, "owes_cents": 500, "owed_cents": 0, "km": 100}
     clio = ov["cars"][0]
@@ -251,7 +254,12 @@ def test_contrat_avec_l_integration_home_assistant(client, loic, julien):
     box_sync(client, device, [{**trip(1, 100, "111", "222"), "track": track(20)}])
     client.post(dev + "/entries", headers=julien, json={"type": "fuel", "amount_cents": 1000, "payer": people["Julien"]})
     box_sync(client, device, [{**trip(2, 50, "111", "222"), "track": track(20)}])
+    client.patch(dev, headers=loic, json={"lora_dev_eui": "AC1F09FFFE000001"})
+    from test_lorawan import uplink
+    from carpox_core import lora
+    uplink(client, "AC1F09FFFE000001", 1, lora.encode_position(50.67, 4.61, in_trip=True, people=2))
     ov = client.get("/api/me/overview", headers=bearer(api_token(client, loic)["token"])).json()
+    assert ov["cars"][0]["last_position"]["source"] == "lorawan"
     _same_shape(ov, expected)
 
 

@@ -91,12 +91,26 @@
           "Loïc",
           "Julien"
         ],
-        "track_points": 20
+        "track_points": 20,
+        "provisional": false
       },
       "last_position": {
-        "lat": 50.668,
+        "lat": 50.6702,
         "lon": 4.6118,
-        "at": 1790000000
+        "at": 1790000300,
+        "source": "lorawan"
+      },
+      "live": {
+        "at": 1790000300,
+        "in_trip": true,
+        "stopped": false,
+        "people": 2,
+        "box_km": 1234.5,
+        "trip_km": 12.3,
+        "rssi": -108.0,
+        "snr": 4.5,
+        "lat": 50.6702,
+        "lon": 4.6118
       }
     }
   ]

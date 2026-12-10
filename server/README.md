@@ -30,6 +30,14 @@ SQLite (un seul fichier, rien d'autre à installer).
   outil. Lecture seule, sans expiration, révocables, stockés sous forme
   d'empreinte. `GET /api/me/overview` regroupe en un appel tout ce qui concerne
   le compte. Voir [`home-assistant/README.md`](../home-assistant/README.md).
+- **LoRaWAN** (facultatif) : `POST /api/lorawan/ttn` reçoit les trames que
+  The Things Network relaie par webhook (position en direct, résumé de fin
+  de trajet). Activé seulement si `CARPOX_LORAWAN_SECRET` est défini ; TTN
+  doit l'envoyer dans l'en-tête `Authorization: Bearer <secret>`. Chaque
+  voiture est reconnue par son DevEUI, saisi dans l'app. Un trajet reçu par
+  LoRaWAN est **provisoire** : il compte déjà dans les soldes, puis la synchro
+  WiFi le remplace par le trajet complet. La position en direct n'est montrée
+  qu'au propriétaire. Mise en route : `firmware/README.md`, section LoRaWAN.
 - Sert aussi l'app web (`app/`) à la racine du site.
 
 La base existante est mise à jour toute seule au démarrage (nouvelles colonnes

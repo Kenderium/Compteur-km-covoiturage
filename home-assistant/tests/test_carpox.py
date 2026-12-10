@@ -98,8 +98,17 @@ async def test_capteurs(hass, aioclient_mock):
     assert _entity(hass, "account_owed").state == "5.0"
 
     tracker = _entity(hass, "box-1234_position", "device_tracker")
-    assert tracker.attributes["latitude"] == 50.668
+    assert tracker.attributes["latitude"] == 50.6702
     assert tracker.attributes["longitude"] == 4.6118
+    assert tracker.attributes["source"] == "lorawan"
+
+    # LoRaWAN : en route, personnes à bord, dernier contact, signal.
+    moving = _entity(hass, "box-1234_moving", "binary_sensor")
+    assert moving.state == "on" and moving.attributes["a_bord"] == 2
+    assert _entity(hass, "box-1234_people_on_board").state == "2"
+    assert _entity(hass, "box-1234_current_trip_km").state == "12.3"
+    assert _entity(hass, "box-1234_last_lora").state == "2026-09-21T14:18:20+00:00"
+    assert _entity(hass, "box-1234_lora_rssi").state == "-108.0"
 
     device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, f"{URL}#1_box-1234")})
     assert device.name == "Golf"
@@ -110,9 +119,14 @@ async def test_reservoir_non_regle_et_nouvelle_voiture(hass, aioclient_mock):
     car["fuel"].update(tank_l=None, remaining_l=None, remaining_pct=None, range_km=None, last_fill=None)
     car["last_position"] = None
     car["last_trip"] = None
+    car["live"] = None
     entry = await _setup(hass, aioclient_mock, {**OVERVIEW, "cars": [car]})
     assert _entity(hass, "box-1234_fuel_remaining").state == "unknown"
     assert _entity(hass, "box-1234_position", "device_tracker").state == "unknown"
+    # Pas de modem LoRaWAN : pas de capteurs en direct.
+    registry = er.async_get(hass)
+    assert registry.async_get_entity_id("binary_sensor", DOMAIN, f"{URL}#1_box-1234_moving") is None
+    assert registry.async_get_entity_id("sensor", DOMAIN, f"{URL}#1_box-1234_people_on_board") is None
 
     # Une deuxième voiture apparaît sur le compte : ses capteurs sont créés.
     other = {**copy.deepcopy(CAR), "id": "box-9999", "name": "Clio"}
@@ -121,6 +135,15 @@ async def test_reservoir_non_regle_et_nouvelle_voiture(hass, aioclient_mock):
     await entry.runtime_data.async_refresh()
     await hass.async_block_till_done()
     assert _entity(hass, "box-9999_km_since_fill").state == "150.0"
+
+    # La première voiture reçoit un modem LoRaWAN : ses capteurs en direct apparaissent.
+    car_lora = {**car, "live": copy.deepcopy(CAR["live"])}
+    car_lora["live"]["stopped"] = True
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(OVERVIEW_URL, json={**OVERVIEW, "cars": [car_lora, other]})
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert _entity(hass, "box-1234_moving", "binary_sensor").state == "off"
 
 
 async def test_jeton_revoque_demande_un_nouveau(hass, aioclient_mock):

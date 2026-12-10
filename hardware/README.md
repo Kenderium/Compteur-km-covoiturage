@@ -9,6 +9,7 @@
 | Bouton « suivant » | menu suivant / annuler | GP14 ↔ 3V3 (pull-down interne) |
 | Bouton « OK » | valider | GP15 ↔ 3V3 (pull-down interne) |
 | LED verte / rouge | retours visuels | GP17 / GP16 via résistance ~220 Ω |
+| Modem LoRaWAN RAK3172 (facultatif) | position et trajets à distance | UART0 : RX du modem ← GP0, TX du modem → GP1, 3V3, GND ; antenne 868 MHz près du pare-brise |
 
 Les broches se changent dans `firmware/config.py`.
 
@@ -18,7 +19,8 @@ Le Pico W a le même brochage que le Pico : tout se rebranche à l'identique.
 
 - **Le module Bluetooth HC-05/HC-06 n'est plus nécessaire** : le Pico W a le
   Bluetooth (BLE) intégré, utilisé directement par l'app. Les broches GP0/GP1 et
-  GP13 (état du HC-05) sont libérées.
+  GP13 (état du HC-05) sont libérées. GP0/GP1 servent maintenant au modem
+  LoRaWAN facultatif (voir `firmware/README.md`, section LoRaWAN).
 - Le module WiFi ESP8266 prévu en bonus n'est plus nécessaire non plus.
 - Installer MicroPython **pour Pico W** (fichier `RPI_PICO_W-*.uf2` sur
   micropython.org), pas celui du Pico simple.

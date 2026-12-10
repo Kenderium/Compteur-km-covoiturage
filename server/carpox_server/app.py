@@ -7,13 +7,18 @@ Variables d'environnement :
     CARPOX_APP_DIR      dossier de l'app web à servir (défaut : ../app)
     CARPOX_MAP_TILES    fond de carte des parcours, modèle d'URL {z}/{x}/{y}
                         (défaut : OpenStreetMap ; vide = parcours sans fond de carte)
+    CARPOX_LORAWAN_SECRET  secret du webhook The Things Network (LoRaWAN) ;
+                        non défini = réception LoRaWAN désactivée
 
 Deux sortes d'accès pour les personnes :
 - la session (connexion par mot de passe) : tout ce que l'app permet ;
 - le jeton personnel (Home Assistant...) : lecture seule, révocable.
 """
 
+import base64
+import binascii
 import contextlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -30,6 +35,7 @@ from pydantic import BaseModel, Field, field_validator
 from carpox_core.ledger import compute_ledger, settle
 from carpox_core.costs import person_km
 from carpox_core.fuel import fuel_status
+from carpox_core import lora
 from carpox_server import db, security
 
 SESSION_DAYS = 30
@@ -86,6 +92,7 @@ class DeviceSettingsIn(BaseModel):
     tank_l: Optional[float] = Field(default=None, gt=0, le=200)
     consumption_l_100km: Optional[float] = Field(default=None, ge=1, le=40)
     odometer_start_km: Optional[float] = Field(default=None, ge=0, le=2000000)
+    lora_dev_eui: Optional[str] = Field(default=None, pattern=r"^[0-9A-Fa-f]{16}$")
 
 
 class ApiTokenIn(BaseModel):
@@ -174,8 +181,10 @@ EntryIn = Annotated[Union[FuelIn, ExpenseIn, PaymentIn], Field(discriminator="ty
 # --- application -------------------------------------------------------------
 
 
-def create_app(db_path=None, app_dir=None, invite_code=None, map_tiles=None):
+def create_app(db_path=None, app_dir=None, invite_code=None, map_tiles=None, lorawan_secret=None):
     db_path = db_path or os.environ.get("CARPOX_DB", "carpox.sqlite3")
+    if lorawan_secret is None:
+        lorawan_secret = os.environ.get("CARPOX_LORAWAN_SECRET") or None
     if map_tiles is None:
         map_tiles = os.environ.get("CARPOX_MAP_TILES", DEFAULT_MAP_TILES)
     map_tiles = map_tiles.strip() or None
@@ -382,6 +391,7 @@ def create_app(db_path=None, app_dir=None, invite_code=None, map_tiles=None):
                 "balances": car["balances"], "settlements": car["settlements_out"],
                 "trips_count": car["trips_count"], "last_trip": car["last_trip"],
                 "last_position": car["last_position"],
+                "live": car["live"],
             })
         totals["km"] = round(totals["km"], 1)
         return {
@@ -432,8 +442,13 @@ def create_app(db_path=None, app_dir=None, invite_code=None, map_tiles=None):
             if changes["name"] is None or not changes["name"].strip():
                 raise HTTPException(400, "La voiture doit garder un nom.")
             changes["name"] = changes["name"].strip()
-        for column, value in changes.items():  # colonnes limitées aux champs du modèle
-            conn.execute("UPDATE devices SET %s = ? WHERE id = ?" % column, (value, device["id"]))
+        if changes.get("lora_dev_eui"):
+            changes["lora_dev_eui"] = changes["lora_dev_eui"].upper()
+        try:
+            for column, value in changes.items():  # colonnes limitées aux champs du modèle
+                conn.execute("UPDATE devices SET %s = ? WHERE id = ?" % column, (value, device["id"]))
+        except sqlite3.IntegrityError:
+            raise HTTPException(409, "Ce DevEUI LoRaWAN est déjà celui d'une autre voiture.")
         row = conn.execute("SELECT * FROM devices WHERE id = ?", (device["id"],)).fetchone()
         return _device_out(row, user)
 
@@ -495,6 +510,21 @@ def create_app(db_path=None, app_dir=None, invite_code=None, map_tiles=None):
         """Même chose, mais relayé par l'app depuis le Bluetooth."""
         return _ingest(conn, device, body.events, user["id"])
 
+    @api.post("/api/lorawan/ttn")
+    def lorawan_uplink(body: dict = Body(), authorization: Optional[str] = Header(default=None),
+                       conn=Depends(get_db)):
+        """Webhook de The Things Network : une trame LoRaWAN d'un boîtier.
+
+        Authentifié par le secret CARPOX_LORAWAN_SECRET, que la console TTN envoie
+        dans l'en-tête Authorization (« Bearer <secret> »)."""
+        if not lorawan_secret:
+            raise HTTPException(404, "Réception LoRaWAN désactivée sur ce serveur.")
+        auth = authorization or ""
+        given = auth[7:].strip() if auth.startswith("Bearer ") else ""
+        if not hmac.compare_digest(given.encode(), lorawan_secret.encode()):
+            raise HTTPException(401, "Secret du webhook incorrect.")
+        return _lorawan_uplink(conn, body)
+
     # --- pleins, frais, remboursements -----------------------------------
 
     @api.post("/api/devices/{device_id}/entries", status_code=201)
@@ -535,8 +565,8 @@ def create_app(db_path=None, app_dir=None, invite_code=None, map_tiles=None):
         return [_event_out(r, names, _resolver(conn, device["id"])) for r in rows]
 
     @api.get("/api/devices/{device_id}/summary")
-    def summary(device=Depends(readable_device), conn=Depends(get_db)):
-        car = _car_state(conn, device)
+    def summary(device=Depends(readable_device), user=Depends(reader), conn=Depends(get_db)):
+        car = _car_state(conn, device, user)
         return {
             "balances": car["balances"],
             "settlements": car["settlements_out"],
@@ -548,6 +578,7 @@ def create_app(db_path=None, app_dir=None, invite_code=None, map_tiles=None):
             "total_km": car["km"]["tracked"],
             "km": car["km"],
             "fuel": car["fuel"],
+            "live": car["live"],
         }
 
     # --- historique des trajets et parcours -------------------------------
@@ -619,7 +650,8 @@ def _device_out(row, user):
     out = {"id": row["id"], "name": row["name"], "is_owner": row["owner_id"] == user["id"],
            "last_sync_at": row["last_sync_at"],
            "settings": {"tank_l": row["tank_l"], "consumption_l_100km": row["consumption_l_100km"],
-                        "odometer_start_km": row["odometer_start_km"]}}
+                        "odometer_start_km": row["odometer_start_km"],
+                        "lora_dev_eui": row["lora_dev_eui"]}}
     # Le code Bluetooth ne sert qu'à l'app : un jeton en lecture seule ne le voit pas.
     if not (isinstance(user, dict) and user.get("via_api_token")):
         out["ble_pin"] = row["ble_pin"]
@@ -671,7 +703,12 @@ def _car_state(conn, device, user=None):
             last_trip = _trip_out(row, names, resolve)
         if last_position is None and e.get("track") and user is not None and _can_see_track(device, user, e):
             lat, lon = e["track"][-1]
-            last_position = {"lat": lat, "lon": lon, "at": e.get("end") or row["created_at"]}
+            last_position = {"lat": lat, "lon": lon, "at": e.get("end") or row["created_at"], "source": "track"}
+
+    live = _live(conn, device, user)
+    if live is not None and live["lat"] is not None and \
+            (last_position is None or (last_position["at"] or 0) <= live["at"]):
+        last_position = {"lat": live["lat"], "lon": live["lon"], "at": live["at"], "source": "lorawan"}
 
     total = tracked + untracked
     return {
@@ -704,6 +741,7 @@ def _car_state(conn, device, user=None):
         "trips_count": count,
         "last_trip": last_trip,
         "last_position": last_position,
+        "live": live,
     }
 
 
@@ -711,17 +749,113 @@ def _ingest(conn, device, events, user_id):
     """Enregistre les trajets reçus. Idempotent : un `seq` déjà connu est ignoré."""
     with _tx(conn):
         for e in events:
-            payload = e.model_dump(exclude_none=True)
-            conn.execute(
+            payload = json.dumps(e.model_dump(exclude_none=True))
+            cur = conn.execute(
                 "INSERT OR IGNORE INTO events (device_id, source, seq, order_seq, order_sub, type, payload, "
                 "created_by, created_at) VALUES (?, 'device', ?, ?, 0, ?, ?, ?, ?)",
-                (device["id"], e.seq, e.seq, e.type, json.dumps(payload), user_id, db.now()))
+                (device["id"], e.seq, e.seq, e.type, payload, user_id, db.now()))
+            if cur.rowcount == 0:
+                # Déjà reçu par LoRaWAN : la version complète remplace le résumé provisoire.
+                conn.execute(
+                    "UPDATE events SET type = ?, payload = ?, provisional = 0, created_by = ? "
+                    "WHERE device_id = ? AND seq = ? AND provisional = 1",
+                    (e.type, payload, user_id, device["id"], e.seq))
         conn.execute("UPDATE devices SET last_sync_at = ? WHERE id = ?", (db.now(), device["id"]))
-        acked = conn.execute("SELECT COALESCE(MAX(seq), 0) FROM events WHERE device_id = ?",
+        # Un trajet seulement résumé par LoRaWAN n'est pas confirmé : le boîtier
+        # doit encore envoyer sa version complète.
+        acked = conn.execute("SELECT COALESCE(MAX(seq), 0) FROM events WHERE device_id = ? AND provisional = 0",
                              (device["id"],)).fetchone()[0]
     badges = {r["uid"]: r["label"] for r in conn.execute(
         "SELECT uid, label FROM badges WHERE device_id = ?", (device["id"],))}
     return {"acked_seq": acked, "badges": badges, "server_time": db.now()}
+
+
+def _lorawan_uplink(conn, body):
+    """Traite une trame reçue de The Things Network (voir carpox_core/lora.py)."""
+    ids = body.get("end_device_ids") or {}
+    uplink = body.get("uplink_message")
+    if not isinstance(uplink, dict):
+        return {"ignored": "pas une trame montante"}  # connexion, accusés... : rien à faire
+    dev_eui = str(ids.get("dev_eui") or "").upper()
+    device = conn.execute("SELECT * FROM devices WHERE lora_dev_eui = ?", (dev_eui,)).fetchone() \
+        if dev_eui else None
+    if device is None:
+        raise HTTPException(404, "Aucune voiture n'a ce DevEUI. Renseignez-le dans l'app.")
+    try:
+        data = base64.b64decode(uplink.get("frm_payload") or "", validate=True)
+    except (binascii.Error, ValueError):
+        raise HTTPException(400, "Charge utile illisible.")
+    port = uplink.get("f_port")
+    rssi = snr = None
+    for meta in uplink.get("rx_metadata") or []:
+        r = meta.get("rssi", meta.get("channel_rssi"))
+        if isinstance(r, (int, float)) and (rssi is None or r > rssi):
+            rssi = r
+            snr = meta.get("snr") if isinstance(meta.get("snr"), (int, float)) else None
+    try:
+        if port == lora.PORT_POSITION:
+            return _lora_position(conn, device, lora.decode_position(data), rssi, snr)
+        if port == lora.PORT_TRIP:
+            uids = [r["uid"] for r in conn.execute("SELECT uid FROM badges WHERE device_id = ?",
+                                                   (device["id"],))]
+            return _lora_trip(conn, device, lora.decode_trip(data, uids))
+    except lora.FrameError as exc:
+        raise HTTPException(400, str(exc))
+    return {"ignored": "port %s inconnu" % port}
+
+
+def _lora_position(conn, device, pos, rssi, snr):
+    now = db.now()
+    conn.execute(
+        "INSERT INTO live_status (device_id, lat, lon, in_trip, stopped, people, box_km, trip_km, rssi, snr, "
+        "received_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (device_id) DO UPDATE SET "
+        "lat = COALESCE(excluded.lat, live_status.lat), lon = COALESCE(excluded.lon, live_status.lon), "
+        "in_trip = excluded.in_trip, stopped = excluded.stopped, people = excluded.people, "
+        "box_km = excluded.box_km, trip_km = excluded.trip_km, rssi = excluded.rssi, snr = excluded.snr, "
+        "received_at = excluded.received_at",
+        (device["id"], pos["lat"], pos["lon"], int(pos["in_trip"]), int(pos["stopped"]), pos["people"],
+         pos["total_km"], pos["trip_km"], rssi, snr, now))
+    return {"ok": True, "kind": "position"}
+
+
+def _lora_trip(conn, device, trip):
+    """Résumé de trajet : enregistré comme provisoire, remplacé par la synchro WiFi.
+
+    Si une personne à bord n'a pas pu être identifiée (badge inconnu du serveur,
+    liste de badges différente), les km sont notés « sans badge » en attendant."""
+    now = db.now()
+    with _tx(conn):
+        last = conn.execute("SELECT COALESCE(MAX(seq), 0) FROM events WHERE device_id = ?",
+                            (device["id"],)).fetchone()[0]
+        seq = lora.full_seq(trip["seq16"], last)
+        if seq < 1:
+            raise HTTPException(400, "Numéro de trajet invalide.")
+        payload = {"seq": seq, "km": trip["km"], "start": now - 60 * trip["minutes"], "end": now,
+                   "provisional": True, "via": "lorawan"}
+        if trip["complete"]:
+            kind = "trip"
+            payload.update(type="trip", driver=trip["driver"], passengers=trip["passengers"])
+        else:
+            kind = "drive"
+            payload.update(type="drive", people=trip["people"])
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO events (device_id, source, seq, order_seq, order_sub, type, payload, "
+            "created_by, created_at, provisional) VALUES (?, 'device', ?, ?, 0, ?, ?, NULL, ?, 1)",
+            (device["id"], seq, seq, kind, json.dumps(payload), now))
+    return {"ok": True, "kind": "trip", "seq": seq, "stored": cur.rowcount == 1, "identified": trip["complete"]}
+
+
+def _live(conn, device, user=None):
+    """Dernier état LoRaWAN. La position n'est montrée qu'au propriétaire."""
+    row = conn.execute("SELECT * FROM live_status WHERE device_id = ?", (device["id"],)).fetchone()
+    if row is None:
+        return None
+    out = {"at": row["received_at"], "in_trip": bool(row["in_trip"]), "stopped": bool(row["stopped"]),
+           "people": row["people"], "box_km": row["box_km"], "trip_km": row["trip_km"],
+           "rssi": row["rssi"], "snr": row["snr"], "lat": None, "lon": None}
+    if user is not None and device["owner_id"] == user["id"]:
+        out["lat"], out["lon"] = row["lat"], row["lon"]
+    return out
 
 
 def _resolver(conn, device_id):
@@ -788,7 +922,7 @@ def _resolved_event(row, resolve):
 def _event_out(row, names, resolve):
     e = _resolved_event(row, resolve)
     out = {"id": row["id"], "source": row["source"], "seq": row["seq"], "type": row["type"],
-           "created_at": row["created_at"], "data": e}
+           "created_at": row["created_at"], "data": e, "provisional": bool(row["provisional"])}
 
     def name(key):
         return names.get(key, key)
@@ -817,7 +951,8 @@ def _trip_out(row, names, resolve, device=None, user=None):
         people = [names.get(k, k) for k in [e["driver"]] + e.get("passengers", [])]
     out = {"id": row["id"], "type": e["type"], "seq": row["seq"], "km": round(e["km"], 2),
            "start": e.get("start"), "end": e.get("end"), "received_at": row["created_at"],
-           "people": people, "track_points": len(e.get("track") or [])}
+           "people": people, "track_points": len(e.get("track") or []),
+           "provisional": bool(row["provisional"])}
     if user is not None:
         out["track_visible"] = _can_see_track(device, user, e)
     return out

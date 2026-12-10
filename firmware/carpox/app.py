@@ -7,19 +7,23 @@ Boutons : SUIVANT (menu suivant / annuler) et OK (valider).
 
 Le boîtier compte les km dès qu'il est allumé (donc dès que la voiture
 roule) : hors trajet badgé, ils vont dans des segments "drive" (carpox.drive).
+
+Avec un modem LoRaWAN (config.LORA_ENABLED), il envoie aussi sa position et
+la fin de chaque trajet à distance (carpox.lora).
 """
 
 import json
 import time
 
 import config
-from carpox import clock, wifi
+from carpox import clock, lora, wifi
 from carpox.badges import Badges
 from carpox.ble import BleUart
 from carpox.drive import DriveRecorder
 from carpox.gps import Gps
 from carpox.hw import Hardware
 from carpox.journal import Journal
+from carpox.odometer import Odometer
 from carpox.protocol import CommandHandler
 from carpox.rfid import RfidReader
 from carpox.trip import TripRecorder
@@ -72,6 +76,9 @@ class App:
         self.drive = DriveRecorder()
         self.gps = Gps()
         self.rfid = RfidReader()
+        self.odometer = Odometer()
+        self.lora = lora.from_config(config, time)
+        self.trip_started_s = None
         self.handler = CommandHandler(config.DEVICE_ID, config.BLE_PIN, self.journal,
                                       self.badges, self.recorder, clock, self.drive)
         self.ble = BleUart(config.BLE_NAME, self.handler)
@@ -133,6 +140,9 @@ class App:
         self.ble.poll()
         fix = self.gps.poll()
         if fix:
+            self.odometer.add_fix(*fix)
+            if self.lora is not None:
+                self.lora.on_fix(fix[0], fix[1], time.time())
             if self.recorder.active:
                 if self.recorder.add_fix(*fix):
                     self.dirty = True
@@ -143,7 +153,19 @@ class App:
                 self.close_drive()
             elif time.ticks_diff(time.ticks_ms(), self.last_drive_save_ms) > SAVE_EVERY_MS:
                 _save_state(DRIVE_STATE_FILE, self.drive)
+                self.odometer.save()
                 self.last_drive_save_ms = time.ticks_ms()
+        if self.lora is not None:
+            self.lora.tick(time.time(), self.lora_status())
+
+    def lora_status(self):
+        active = self.recorder.active
+        return {
+            "in_trip": active,
+            "people": (1 + len(self.recorder.passengers)) if active else 0,
+            "total_km": self.odometer.km,
+            "trip_km": self.recorder.km if active else 0.0,
+        }
 
     def close_drive(self, keep_position=True):
         """Écrit au journal les km roulés hors trajet depuis le dernier arrêt."""
@@ -226,6 +248,7 @@ class App:
             # À partir d'ici, c'est le trajet qui compte les km.
             self.close_drive(keep_position=False)
             self.recorder.start(clock.now())
+            self.trip_started_s = time.time()
             _save_trip(self.recorder)
             self.last_save_ms = time.ticks_ms()
             self.hw.blink(self.hw.led_green, 300)
@@ -252,6 +275,7 @@ class App:
     def state_trip(self, nxt, ok):
         if time.ticks_diff(time.ticks_ms(), self.last_save_ms) > SAVE_EVERY_MS:
             _save_trip(self.recorder)
+            self.odometer.save()
             self.last_save_ms = time.ticks_ms()
         if ok:
             self.goto("confirm_end")
@@ -276,8 +300,20 @@ class App:
             temp = self.hw.temperature()
         except Exception:
             temp = None
+        status = self.lora_status()
         event = self.journal.append(self.recorder.stop(clock.now(), temp))
         _clear_trip()
+        self.odometer.save()
+        if self.lora is not None:
+            if event.get("start") and event.get("end"):
+                minutes = (event["end"] - event["start"]) // 60
+            elif self.trip_started_s is not None:
+                minutes = (time.time() - self.trip_started_s) // 60
+            else:
+                minutes = 0
+            self.lora.trip_finished(event["seq"], event["km"], minutes, event["driver"],
+                                    event["passengers"], list(self.badges.names), status)
+        self.trip_started_s = None
         self.hw.blink(self.hw.led_green, 500)
         self.last_sync_s = time.time() - config.SYNC_INTERVAL_S + 60  # synchro une minute après l'arrivée
         self.message("Trajet fini", "%.1f km" % event["km"],
@@ -318,7 +354,14 @@ class App:
             self.goto("menu")
             return
         if self.dirty:
-            self.hw.show("Etat", "Trajets: %d" % self.journal.last_seq(),
+            title = "Etat"
+            if self.lora is not None:
+                # Le DevEUI (16 caractères) sert à déclarer le boîtier sur TTN.
+                title = self.lora.modem.dev_eui or title
+                first = "LoRa: " + self.lora.modem.label()
+            else:
+                first = "Trajets: %d" % self.journal.last_seq()
+            self.hw.show(title, first,
                          "A envoyer: %d" % self.journal.pending_count(),
                          "Hors trajet: %.1f km" % self.drive.km,
                          ("GPS %d sat" % self.gps.satellites()) if self.gps.has_fix() else "GPS: pas de fix",

@@ -79,6 +79,22 @@ CREATE TABLE IF NOT EXISTS api_tokens (
 );
 
 CREATE INDEX IF NOT EXISTS events_order ON events (device_id, order_seq, order_sub, id);
+
+-- Dernier état reçu par LoRaWAN (une ligne par voiture) : position, en route...
+-- Ne compte pas dans les soldes.
+CREATE TABLE IF NOT EXISTS live_status (
+    device_id TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+    lat REAL,
+    lon REAL,
+    in_trip INTEGER NOT NULL,
+    stopped INTEGER NOT NULL,
+    people INTEGER NOT NULL,
+    box_km REAL NOT NULL,
+    trip_km REAL NOT NULL,
+    rssi REAL,
+    snr REAL,
+    received_at INTEGER NOT NULL
+);
 """
 
 
@@ -101,7 +117,11 @@ def init(path):
 
 # Colonnes ajoutées après la première version : on les crée dans les bases existantes.
 ADDED_COLUMNS = {
-    "devices": [("tank_l", "REAL"), ("consumption_l_100km", "REAL"), ("odometer_start_km", "REAL")],
+    "devices": [("tank_l", "REAL"), ("consumption_l_100km", "REAL"), ("odometer_start_km", "REAL"),
+                # Identifiant LoRaWAN (DevEUI) du boîtier, s'il a un modem.
+                ("lora_dev_eui", "TEXT")],
+    # 1 = trajet reçu par LoRaWAN, en attendant sa version complète par WiFi.
+    "events": [("provisional", "INTEGER NOT NULL DEFAULT 0")],
 }
 
 
@@ -111,6 +131,8 @@ def _migrate(conn):
         for name, kind in columns:
             if name not in existing:
                 conn.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, name, kind))
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS devices_lora ON devices (lora_dev_eui) "
+                 "WHERE lora_dev_eui IS NOT NULL")
 
 
 def now():
